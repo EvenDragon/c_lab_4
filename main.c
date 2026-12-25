@@ -5,6 +5,7 @@
 
 #include "structures.h"
 
+// tree
 Node* create_node(NodeType type, Node* left, Node* right)
 {
     Node* new_node = malloc(sizeof(Node));
@@ -77,9 +78,67 @@ static void print_tree_rec(Node *root, int lvl)
 }
 
 void print_tree(Node *root)
-    {print_tree_rec(root, 0);}
+{
+    print_tree_rec(root, 0);
+}
 
-    
+// trie
+Trie* create_trie(void)
+{
+    return calloc(1,sizeof(Trie));
+}
+
+void free_trie(Trie *root)
+{
+    if (root == NULL) return;
+    for (int i = 0; i < 26; i++)
+        free_trie(root->children[i]);
+    free(root);
+}
+
+int trie_insert(Trie *root, const char *name, double value)
+{
+    if (root == NULL) return 2;
+    if (name == NULL || *name == '\0') return 3;
+
+    while (*name != '\0')
+    {
+        if (*name < 'a' || *name > 'z') return 4;
+        int index = *name - 'a';
+        if (root->children[index] == NULL)
+        {
+            root->children[index] = create_trie();
+            if (root->children[index] == NULL) return 5;
+        }
+        root = root->children[index];
+        name++;
+    }
+    root->value = value;
+    root->has_value = 1;
+    return 0;
+}
+
+int trie_get(const Trie *root, const char *name, double *value)
+{
+    if (root == NULL) return 2;
+    if (name == NULL || *name == '\0') return 3;
+    if (value == NULL) return 7;
+
+    while (*name != '\0')
+    {
+        if (*name < 'a' || *name > 'z') return 4;
+        int index = *name - 'a';
+        if (root != NULL)
+            root = root->children[index];
+        name++;
+    }
+
+    if (root == NULL || !root->has_value) return 6;
+    *value = root->value;
+    return 0;
+}
+
+// reducing tree    
 static int is_zero(const Node *root)
 {
     if (root == NULL) return 0;
@@ -359,7 +418,223 @@ static Node* copy_tree(const Node *root)
     }
 }
 
+void free_expression(Expression *expr)
+{
+    if (expr == NULL) return;
+    free_tree(expr->original);
+    free_tree(expr->reduced);
+    free(expr);
+}
 
+// for error handling
+static Node* create_unary(NodeType type, Node *left)
+{
+    if (left == NULL) return NULL;
+    Node *root = create_node(type, left, NULL);
+    if (root == NULL)
+    {
+        free_tree(left);
+    }
+    return root;
+}
+
+static Node* create_binary(NodeType type, Node *left, Node *right)
+{
+    Node *root = NULL;
+    if (left != NULL && right != NULL)
+        root = create_node(type, left, right);
+
+    if (root == NULL)
+    {
+        free_tree(left);
+        free_tree(right);
+    }
+    return root;
+}
+
+// differentianting
+static Node* differentiate(const Node *root, const char *var)
+{
+    if (root == NULL) return NULL;
+
+    switch (root->type)
+    {
+        case NUM:
+        case C_E:
+        case C_PI:
+            return create_number(0);
+        case VAR:
+        {
+            return create_number(strcmp(root->name, var)==0 ? 1 : 0);
+        }
+        case SUB:
+        case ADD:
+        {
+            Node * left = differentiate(root->left, var);
+            if (left == NULL) return NULL;
+            Node * right = differentiate(root->right, var);
+            if (right == NULL)
+            {
+                free_tree(left);
+                return NULL;
+            }
+            Node *copy = create_node(root->type, left, right);
+            if (copy == NULL)
+            {
+                free_tree(left);
+                free_tree(right);
+            }
+            return copy;
+        }
+        case MULT:
+        {
+            // (u*v)' = u'*v + u*v'
+            Node *left = create_binary(MULT, differentiate(root->left, var),
+                                      copy_tree(root->right));
+            if (left == NULL) return NULL;
+
+            Node *right = create_binary(MULT, copy_tree(root->left),
+                                       differentiate(root->right, var));
+            return create_binary(ADD, left, right);
+        }
+        case DIV:
+        {
+            // (u/v)' = (u'*v - u*v') / v^2
+            Node *left = create_binary(MULT, differentiate(root->left, var),
+                                      copy_tree(root->right));
+            if (left == NULL) return NULL;
+
+            Node *right = create_binary(MULT, copy_tree(root->left),
+                                       differentiate(root->right, var));
+            Node *numerator = create_binary(SUB, left, right);
+            if (numerator == NULL) return NULL;
+
+            Node *denominator = create_binary(POW, copy_tree(root->right),
+                                             create_number(2));
+            return create_binary(DIV, numerator, denominator);
+        }
+        case POW:
+        {
+            if (is_const(root->right))
+            {
+                // (u^n)'
+                double n = get_const_value(root->right);
+                if (n == 0) return create_number(0);
+                if (n == 1) return differentiate(root->left, var);
+
+                Node *power = create_binary(POW, copy_tree(root->left), create_number(n-1));
+                if(power == NULL) return NULL;
+
+                Node *mult = create_binary(MULT, create_number(n), power);
+                if(mult == NULL) return NULL;
+
+                Node *copy = create_binary(MULT, mult, differentiate(root->left, var));
+                return copy;
+            }
+            else if (is_const(root->left))
+            {
+                // (a^v)'
+                double a = get_const_value(root->left);
+                double ln_a;
+                if (calculate(LN, a, 0, &ln_a) != 0) return NULL;
+
+                Node *mult = create_binary(MULT, copy_tree(root), create_number(ln_a));
+                if (mult == NULL) return NULL;
+
+                return create_binary(MULT, mult, differentiate(root->right, var));
+            }
+            else
+            {
+                // (u^v)' = u^v * (v'*ln(u) + v*u'/u)
+                Node *ln = create_unary(LN, copy_tree(root->left));
+                if (ln == NULL) return NULL;
+
+                Node *left = create_binary(MULT, differentiate(root->right, var), ln);
+                if (left == NULL) return NULL;
+
+                Node *numerator = create_binary(MULT, copy_tree(root->right),
+                                               differentiate(root->left, var));
+                Node *right = create_binary(DIV, numerator, copy_tree(root->left));
+                Node *sum = create_binary(ADD, left, right);
+                if (sum == NULL) return NULL;
+
+                return create_binary(MULT, copy_tree(root), sum);
+            }
+        }
+        case NEG:
+            return create_unary(NEG, differentiate(root->left, var));
+        case INV:
+        {
+            Node *denominator = create_binary(POW, copy_tree(root->left), create_number(2));
+            if (denominator == NULL) return NULL;
+
+            Node *division = create_binary(DIV, differentiate(root->left, var), denominator);
+            return create_unary(NEG, division);
+        }
+        case SIN:
+        case COS:
+        {
+            NodeType type = root->type == SIN ? COS : SIN;
+
+            Node *left = create_unary(type, copy_tree(root->left));
+            if (left == NULL) return NULL;
+
+            Node *mult = create_binary(MULT, left, differentiate(root->left, var));
+            if (mult == NULL) return NULL;
+
+            if (root->type == COS)
+                mult = create_unary(NEG, mult);
+            return mult;
+        }
+        case TG:
+        case CTG:
+        {
+            NodeType type = root->type == TG ? COS : SIN;
+
+            Node *func = create_unary(type, copy_tree(root->left));
+            if (func == NULL) return NULL;
+
+            Node *denominator = create_binary(POW, func, create_number(2));
+            if (denominator == NULL) return NULL;
+
+            Node *division = create_binary(DIV, differentiate(root->left, var), denominator);
+            if (division == NULL) return NULL;
+
+            if (root->type == CTG)
+                division = create_unary(NEG, division);
+            return division;
+        }
+        case LN:
+            return create_binary(DIV, differentiate(root->left, var),
+                                 copy_tree(root->left));
+        case LOG:
+        {
+            // log(u, v) = ln(u) / ln(v)
+            Node *left = create_unary(LN, copy_tree(root->left));
+            if (left == NULL) return NULL;
+
+            Node *right = create_unary(LN, copy_tree(root->right));
+            Node *division = reduce_tree(create_binary(DIV, left, right));
+            if (division == NULL) return NULL;
+
+            Node *ans = differentiate(division, var);
+            free_tree(division);
+            return ans;
+        }
+        default:
+            return NULL;
+        }
+}
+
+Node* derivative(const Node *root, const char *var)
+{
+    if (root == NULL || var == NULL || *var == '\0') return NULL;
+    Node * ans = differentiate(root, var);
+    if (ans == NULL) return NULL;
+    return reduce_tree(ans);
+}
+
+// parsing
 static Node* parse_expression(Parser *parser);
 
 static Node* parse_function(Parser *parser, size_t len)
@@ -522,16 +797,50 @@ static Node* parse_unary(Parser *parser)
     return root;
 }
 
-static Node* parse_term(Parser *parser)
+static Node* parse_diff(Parser *parser)
 {
     Node *left = parse_unary(parser);
+    if (left == NULL) return NULL;
+
+    while (*parser->pos == '`')
+    {
+        parser->pos++;
+        const char *old_pos = parser->pos;
+        while (*parser->pos >= 'a' && *parser->pos <= 'z')
+            parser->pos++;
+        if (old_pos == parser->pos)
+        {
+            free_tree(left);
+            return NULL;
+        }
+
+        char *var = malloc(sizeof(char)*(parser->pos-old_pos+1));
+        if (var == NULL)
+        {
+            free_tree(left);
+            return NULL;
+        }
+        memcpy(var, old_pos, parser->pos-old_pos);
+        var[ parser->pos-old_pos] = '\0';
+        Node *new_left = derivative(left, var);
+        free_tree(left);
+        free(var);
+        if (new_left == NULL) return NULL;
+        left = new_left;
+    }
+    return left;
+}
+
+static Node* parse_term(Parser *parser)
+{
+    Node *left = parse_diff(parser);
     if (left == NULL) return NULL;
 
     while (*parser->pos == '*' || *parser->pos == '/')
     {
         NodeType type = *parser->pos == '*' ? MULT : DIV;
         parser->pos++;
-        Node *right = parse_unary(parser);
+        Node *right = parse_diff(parser);
         if (right == NULL)
         {
             free_tree(left);
@@ -576,7 +885,7 @@ static Node* parse_expression(Parser *parser)
     return left;
 }
 
-static Node* build_tree(const char *expression)
+Expression* build_tree(const char *expression)
 {
     if (expression == NULL) return NULL;
 
@@ -588,10 +897,53 @@ static Node* build_tree(const char *expression)
         free_tree(tree);
         return NULL;
     }
-    return reduce_tree(tree);
+    Expression *original_and_reduced = malloc(sizeof(Expression));
+    if (original_and_reduced == NULL)
+    {
+        free_tree(tree);
+        return NULL;
+    }
+    original_and_reduced->original = tree;
+    original_and_reduced->reduced = reduce_tree(copy_tree(tree));
+
+    if (original_and_reduced->reduced == NULL)
+    {
+        free_expression(original_and_reduced);
+        return NULL;
+    }
+    return original_and_reduced;
 }
+
+
+int evaluate(const Node *root, const Trie *trie, double *result)
+{
+    if (root == NULL || trie == NULL) return 2;
+    if (result == NULL) return 7;
+
+    if (is_const(root))
+    {
+        *result = get_const_value(root);
+        return 0;
+    }
+
+    if (root->type == VAR)
+        return trie_get(trie, root->name, result);
+    
+    double a, b = 0;
+    int err = evaluate(root->left, trie, &a);
+    if (err != 0) return err;
+    if (root->right != NULL)
+    {
+        err = evaluate(root->right, trie, &b);
+        if (err != 0) return err;
+    }
+    return calculate(root->type, a, b, result);
+}
+
 
 int main(void)
 {
-    print_tree(build_tree("(x+2)*(y-3)"));
+    print_tree(build_tree("(x+2)+(x+2)")->reduced);
+    printf("\n\n\n\n");
+    print_tree(build_tree("(x+2)+(x+2)")->original);
 }
