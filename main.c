@@ -1,5 +1,7 @@
 #include <stdio.h>
+#include <float.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -785,9 +787,7 @@ static Node* parse_unary(Parser *parser)
     parser->pos++;
     Node *left = parse_unary(parser);
     if (left == NULL) return NULL;
-    NodeType type;
-    if (op == '~') type = NEG;
-    else if(op == '#') type = INV;
+    NodeType type = op == '~' ? NEG : INV;
     
     Node *root = create_node(type, left, NULL);
     if (root == NULL)
@@ -941,9 +941,273 @@ int evaluate(const Node *root, const Trie *trie, double *result)
 }
 
 
+int get_sequence(const Node *root, int exponential,
+                 double *sequence, size_t count)
+{
+    if (root == NULL || sequence == NULL) return 2;
+    if (count == 0) return 8;
+
+    // Taylor coefficients of ln(1-x) and ln(1+x), with an optional minus sign.
+    const Node *func = root->type == NEG ? root->left : root;
+    if (!exponential && func != NULL && func->type == LN)
+    {
+        const Node *arg = func->left;
+        if (arg != NULL && (arg->type == SUB || arg->type == ADD) &&
+            is_one(arg->left) && arg->right != NULL && arg->right->type == VAR &&
+            strcmp(arg->right->name, "x") == 0)
+        {
+            double sign = root->type == NEG ? 1 : -1;
+            sequence[0] = 0;
+            for (size_t n = 1; n < count; n++)
+            {
+                if (arg->type == ADD) sign = -sign;
+                sequence[n] = sign / n;
+            }
+            return 0;
+        }
+    }
+
+    Trie *value = create_trie();
+    if (value == NULL) return 3;
+    int err = trie_insert(value, "x", 0);
+    if (err != 0) 
+    {
+        free_trie(value);
+        return err;
+    }
+    Node *copy = copy_tree(root);
+    if (copy == NULL)
+    {
+        free_trie(value);
+        return 3;
+    }
+    double factorial = 1;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        err = evaluate(copy, value, sequence+i);
+        if (err != 0) break;
+        sequence[i] = exponential ? sequence[i] : sequence[i] / factorial;
+        if (i+1 == count) break;
+        if (is_const(copy))
+        {
+            for (size_t j = i+1; j < count; j++)
+                sequence[j] = 0;
+            break;
+        }
+
+        Node *new_tree = derivative(copy, "x");
+        if (new_tree == NULL)
+        {
+            err = 3;
+            break;
+        }
+        free_tree(copy);
+        copy = new_tree;
+        factorial *= (i+1);
+    }
+    free_tree(copy);
+    free_trie(value);
+    return err;
+}
+
+int divide_series(const double *a, const double *b,
+                  double *c, size_t count)
+{
+    if (a == NULL || b == NULL || c == NULL || b == c) return 2;
+    if (count == 0) return 8;
+    if (b[0] == 0 || !isfinite(b[0])) return 1;
+
+    size_t degree = count-1;
+    while (degree > 0 && b[degree] == 0)
+        degree--;
+
+    for (size_t n = 0; n < count; n++)
+    {
+        double sum = 0;
+        for (size_t k = 1; k <= n && k <= degree; k++)
+            sum += b[k] * c[n-k];
+
+        c[n] = (a[n] - sum) / b[0];
+        if (!isfinite(c[n])) return 1;
+    }
+    return 0;
+}
+
+int generate_sequence(const Node *root, int exponential,
+                      double *sequence, size_t count)
+{
+    if (root == NULL || sequence == NULL) return 2;
+    if (count == 0 || count >= SIZE_MAX / sizeof(double)) return 8;
+    if (root->type != DIV)
+        return get_sequence(root, exponential, sequence, count);
+
+    double *a = malloc((count+1) * sizeof(double));
+    double *b = malloc((count+1) * sizeof(double));
+    if (a == NULL || b == NULL)
+    {
+        free(a);
+        free(b);
+        return 3;
+    }
+
+    int err = get_sequence(root->left, 0, a, count+1);
+    if (err == 0)
+        err = get_sequence(root->right, 0, b, count+1);
+    if (err == 0)
+    {
+        if (a[0] == 0 && b[0] == 0)
+            err = divide_series(a+1, b+1, sequence, count);
+        else
+            err = divide_series(a, b, sequence, count);
+    }
+    free(a);
+    free(b);
+    if (err != 0 || !exponential) return err;
+
+    double factorial = 1;
+    for (size_t i = 1; i < count; i++)
+    {
+        factorial *= i;
+        sequence[i] *= factorial;
+        if (!isfinite(sequence[i])) return 1;
+    }
+    return 0;
+}
+
+int zeta_even(size_t k, double *result)
+{
+    if (result == NULL) return 2;
+    if (k == 0 ) return 8;
+
+    const char *func = "x/(c_e^x-1)";
+    Expression *expr = build_tree(func);
+    if (expr == NULL) return 3;
+    double *sequence = malloc(sizeof(double)*(2*k+1));
+    if (sequence == NULL)
+    {
+        free_expression(expr);
+        return 3;
+    }
+    int err = generate_sequence(expr->original, 0, sequence, 2*k+1);
+    if (err == 0)
+    {
+        double sign = k % 2 ? 1 : -1;
+        double pi = acos(-1.0);
+        double value = sign * sequence[2*k] * pow(2*pi, 2*k) / 2;
+        if (!isfinite(value)) err = 1;
+        else *result = value;
+    }
+    free(sequence);
+    free_expression(expr);
+    return err;
+}
+
+
+int zeta_three(double epsilon, double *result)
+{
+    if (result == NULL) return 2;
+    if (!isfinite(epsilon) || epsilon < DBL_EPSILON) return 8;
+
+    size_t limit = 1;
+    while ((1 + log(limit)) / (2.0*limit*limit) >= epsilon) //for array size
+        limit *= 2;
+
+    Expression *expr = build_tree("~ln(1-x)/(1-x)");
+    if (expr == NULL) return 3;
+    double *harmonic = malloc((limit+1) * sizeof(double));
+    if (harmonic == NULL)
+    {
+        free_expression(expr);
+        return 3;
+    }
+
+    int err = generate_sequence(expr->original, 0, harmonic, limit+1);
+    free_expression(expr);
+    if (err == 0)
+    {
+        long double sum = 0;
+        size_t n = 0;
+        do
+        {
+            long double previous = sum;
+            n++;
+            sum += harmonic[n] / (2.0L*n*n);
+            if (fabsl(sum - previous) < epsilon) break;
+        } while (n < limit);
+
+        long double tail = (harmonic[n]+1.0L) / n - (harmonic[n]+0.5L) / (2.0L*n*n);
+        *result = sum + tail / 2;
+    }
+    free(harmonic);
+    return err;
+}
+
 int main(void)
 {
-    print_tree(build_tree("(x+2)+(x+2)")->reduced);
-    printf("\n\n\n\n");
-    print_tree(build_tree("(x+2)+(x+2)")->original);
+    // 31
+    const char *functions[] = {
+        "x/(1-x-x^2)", "(1-(1-4*x)^0.5)/(2*x)", "x/(c_e^x-1)",
+        "~ln(1-x)/(1-x)", "c_e^(c_e^x-1)", "(1+sin(x))/cos(x)",
+        "x/ln(1+x)", "1/(1-4*x)^0.5", "c_e^(cos(sin(x))-1)", "c_e^(~x)/(1-x)"
+    };
+    int exponential[] = {0, 0, 1, 0, 1, 1, 1, 0, 1, 1};
+    double sequence[7];
+
+    for (int i = 0; i < 10; i++)
+    {
+        printf("%d. %s\n", i+21, functions[i]);
+        Expression *expr = build_tree(functions[i]);
+        if (expr == NULL || generate_sequence(expr->original, exponential[i], sequence, 7) != 0)
+            printf("Error");
+        else
+            for (int j = 0; j < 7; j++)
+                printf("%g ", fabs(sequence[j]) < 1e-10 ? 0.0 : sequence[j]);
+
+        printf("\n\n");
+        free_expression(expr);
+    }
+
+    // 32
+    const char *function = "x^2*y+y/y";
+    Expression *expr = build_tree(function);
+    if (expr == NULL) return 1;
+
+    Node *dx = derivative(expr->original, "x");
+    if (dx == NULL)
+    {
+        free_expression(expr);
+        return 1;
+    }
+    printf("32. d/dx (%s)\n", function);
+    print_tree(dx);
+    free_tree(dx);
+
+    // 33
+    Trie *values = create_trie();
+    double result;
+    int err = trie_insert(values, "x", 2);
+    if (err == 0) err = trie_insert(values, "y", 3);
+    if (err == 0) err = evaluate(expr->original, values, &result);
+
+    printf("\n33. %s (x = 2, y = 3) = ", function);
+    if (err == 0) printf("%g\n", result);
+    else printf("Error %d\n", err);
+
+    free_trie(values);
+    free_expression(expr);
+    
+    // 34
+    double z_result = 0;
+    int k = 1;
+    zeta_even(k, &z_result);
+    printf("\n34. k = %d, result = %g\n", k, z_result);
+
+    // 35
+    double epsilon = 1e-6;
+    err = zeta_three(epsilon, &z_result);
+    if (err == 0) printf("\n35. zeta(3) = %.15g (epsilon = %g)\n", z_result, epsilon);
+    else printf("\n35. Error %d\n", err);
+
+    return 0;
 }
