@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "structures.h"
 
@@ -27,10 +28,19 @@ Node* create_number(double value)
     return new_node;
 }
 
-Node* create_variable(char* name)
+Node* create_variable(const char* name_pos, size_t len)
 {
+    char *name = malloc(len+1);
+    if (name == NULL) return NULL;
+    memcpy(name, name_pos, len);
+    name[len] = '\0';
+
     Node *new_node = create_node(VAR, NULL, NULL);
-    if (new_node==NULL) return NULL;
+    if (new_node==NULL) 
+    {
+        free(name);
+        return NULL;
+    }
 
     new_node->name = name;
     return new_node;
@@ -41,35 +51,547 @@ void free_tree(Node* root)
     if(root==NULL) return;
     free_tree(root->left);
     free_tree(root->right);
+    free(root->name);
     free(root);
 }
 
-void print_tree(Node * root)
+static const char *names[] = {
+    "NUM", "VAR", "c_pi", "c_e",
+    "+", "-", "*", "/", "^",
+    "~", "#", "`",
+    "sin", "cos", "tg", "ctg", "log", "ln"
+};
+static void print_tree_rec(Node *root, int lvl)
 {
-    if(root->left == NULL && root->right == NULL)
+    if(root == NULL) return;
+    print_tree_rec(root->right, lvl+1);
+    printf("%*s", lvl*4, "");
+    if (root->type == NUM)
+        printf("%g\n", root->value);
+    else if (root->type == VAR)
+        printf("%s\n", root->name);
+    else
+        printf("%s\n", names[root->type]);
+    
+    print_tree_rec(root->left, lvl+1);
+}
+
+void print_tree(Node *root)
+    {print_tree_rec(root, 0);}
+
+    
+static int is_zero(const Node *root)
+{
+    if (root == NULL) return 0;
+    return (root->type == NUM && root->value == 0);
+}
+
+static int is_one(const Node *root)
+{
+    if (root == NULL) return 0;
+    return (root->type == NUM && root->value == 1);
+}
+
+static int is_const(const Node *root)
+{
+    if (root == NULL) return 0;
+    return (root->type == NUM || root->type == C_E || root->type == C_PI);
+}
+
+static double get_const_value(const Node *root)
+{
+    if (!is_const(root)) return NAN;
+    if (root->type == C_PI) return acos(-1.0);
+    if (root->type == C_E) return exp(1.0);
+    return root->value;
+}
+
+static int calculate(NodeType type, double a, double b, double *result)
+{
+    if (result == NULL || !isfinite(a)) return 1;
+    if ((type == ADD || type == SUB || type == MULT || type == DIV ||
+         type == POW || type == LOG) && !isfinite(b)) return 1;
+
+    const double pi = acos(-1.0);
+    double value;
+
+    switch (type)
     {
-        
-        
+    case ADD:
+        value = a + b;
+        break;
+    case SUB:
+        value = a - b;
+        break;
+    case MULT:
+        value = a * b;
+        break;
+    case DIV:
+        if (b == 0) return 1;
+        value = a / b;
+        break;
+    case POW:
+        if (a == 0 && b <= 0) return 1;
+        if (a < 0 && b != trunc(b)) return 1;
+        value = pow(a, b);
+        break;
+    case NEG:
+        value = -a;
+        break;
+    case INV:
+        if (a == 0) return 1;
+        value = 1.0 / a;
+        break;
+    case SIN:
+        value = fmod(a, pi) == 0 ? 0 : sin(a);
+        break;
+    case COS:
+        value = fabs(fmod(a, pi)) == pi / 2 ? 0 : cos(a);
+        break;
+    case TG:
+        if (fabs(fmod(a, pi)) == pi / 2) return 1;
+        value = fmod(a, pi) == 0 ? 0 : tan(a);
+        break;
+    case CTG:
+        if (fmod(a, pi) == 0) return 1;
+        value = fabs(fmod(a, pi)) == pi / 2 ? 0 : cos(a) / sin(a);
+        break;
+    case LN:
+        if (a <= 0) return 1;
+        value = log(a);
+        break;
+    case LOG:
+        if (a <= 0 || b <= 0 || b == 1) return 1;
+        value = log(a) / log(b);
+        break;
+    default:
+        return 1;
     }
 
+    if (!isfinite(value)) return 1;
+    *result = value;
+    return 0;
+}
+
+static Node* replace_with_number(Node *root, double value)
+{
+    if (root == NULL) return NULL;
+
+    free_tree(root->left);
+    free_tree(root->right);
+    free(root->name);
+
+    root->left = NULL;
+    root->right = NULL;
+    root->name = NULL;
+    root->type = NUM;
+    root->value = value;
+    return root;
+}
+
+static Node* keep_left(Node *root)
+{
+    if (root == NULL) return NULL;
+    Node *left = root->left;
+    Node *right = root->right;
+    free(root);
+    free_tree(right);
+    return left;
+}
+
+static Node* keep_right(Node *root)
+{
+    if (root == NULL) return NULL;
+    Node *left = root->left;
+    Node *right = root->right;
+    free(root);
+    free_tree(left);
+    return right;
+}
+
+static int equal_tree(const Node *a, const Node *b)
+{
+    if (a == NULL && b == NULL) return 1;
+    if (a == NULL || b == NULL) return 0;
+    if (a->type != b->type) return 0;
+
+    if (a->type == NUM)
+    {
+            if (a->value != b->value) return 0;
+        else return 1;
+    }
+    else if (a->type == VAR)
+    {
+        if (strcmp(a->name, b->name) != 0) return 0;
+        else return 1;
+    }
+    else
+    {
+        return equal_tree(a->left, b->left) &&
+                equal_tree(a->right, b->right);
+    }
+}
+
+static Node* reduce_tree(Node *root)
+{
+    if (root == NULL) return NULL;
+    if (root->left == NULL) return root;
+
+    root->left = reduce_tree(root->left);
+    if (root->left == NULL)
+    {
+        free_tree(root);
+        return NULL;
+    }
+
+    if (root->right != NULL)
+    {
+        root->right = reduce_tree(root->right);
+        if (root->right == NULL)
+        {
+            free_tree(root);
+            return NULL;
+        }
+    }
+
+    //reducing to number
+    if (is_const(root->left) && (root->right == NULL || is_const(root->right)))
+    {
+        double a = get_const_value(root->left);
+        double b = root->right == NULL ? 0 : get_const_value(root->right);
+        double result;
+        int err = calculate(root->type, a, b, &result);
+        if (err != 0)
+        {
+            free_tree(root);
+            return NULL;
+        }
+        return replace_with_number(root, result);
+    }
+
+    //reducing one-siders
+    switch (root->type)
+    {
+    case ADD:
+        if (is_zero(root->left))
+            return keep_right(root);
+        if (is_zero(root->right))
+            return keep_left(root);
+        if (equal_tree(root->left, root->right))
+        {
+            root->left = replace_with_number(root->left, 2);
+            root->type = MULT;
+            return root;
+        }
+        break;
+    case SUB:
+        if (is_zero(root->right))
+            return keep_left(root);
+        if (equal_tree(root->left, root->right))
+            return replace_with_number(root, 0);
+        break;
+    case MULT:
+        if (is_zero(root->left) || is_one(root->right))
+            return keep_left(root);
+        if (is_zero(root->right) || is_one(root->left))
+            return keep_right(root);
+        break;
+    case DIV:
+        if (is_zero(root->right))
+        {
+            free_tree(root);
+            return NULL;
+        }
+        if (is_one(root->right))
+            return keep_left(root);
+        if (equal_tree(root->left, root->right))
+            return replace_with_number(root, 1);
+        if (is_zero(root->left))
+            return keep_left(root);
+        break;
+    case POW:
+        if (is_one(root->right))
+            return keep_left(root);
+        if (is_zero(root->right) && !is_zero(root->left))
+            return replace_with_number(root, 1);
+        break;
+    default:
+        break;
+    }
+    return root;
+}
+
+static Node* copy_tree(const Node *root)
+{
+    if (root == NULL) return NULL;
+
+    switch (root->type)
+    {
+        case NUM:
+            return create_number(root->value);
+        case VAR:
+            return create_variable(root->name, strlen(root->name));
+        default:
+        {
+            Node *copy = create_node(root->type, NULL, NULL);
+            if (copy == NULL) return NULL;
+
+            if(root->left != NULL)
+            {
+                copy->left = copy_tree(root->left);
+                if (copy->left == NULL)
+                {
+                    free_tree(copy);
+                    return NULL;
+                }
+            }
+            if(root->right != NULL)
+            {
+                copy->right = copy_tree(root->right);
+                if (copy->right == NULL)
+                {
+                    free_tree(copy);
+                    return NULL;
+                }
+            }
+            return copy;
+        }
+    }
+}
+
+
+static Node* parse_expression(Parser *parser);
+
+static Node* parse_function(Parser *parser, size_t len)
+{
+    NodeType type;
+    const char *start = parser->pos;
+    parser->pos += len+1;
+    Node *left = parse_expression(parser);
+    if (left == NULL) return NULL;
+    Node *right = NULL;
+
+    if (len == 3 && strncmp(start, "sin", 3) == 0)
+        type = SIN;
+    else if (len == 3 && strncmp(start, "cos", 3) == 0)
+        type = COS;
+    else if (len == 2 && strncmp(start, "tg", 2) == 0)
+        type = TG;
+    else if (len == 3 && strncmp(start, "ctg", 3) == 0)
+        type = CTG;
+    else if (len == 2 && strncmp(start, "ln", 2) == 0)
+        type = LN;
+    else if (len == 3 && strncmp(start, "log", 3) == 0)
+        {
+            type = LOG;
+            if (*parser->pos != ',')
+            {
+                free_tree(left);
+                return NULL;
+            }
+            parser->pos++;
+            right = parse_expression(parser);
+            if (right == NULL)
+            {
+                free_tree(left);
+                return NULL;
+            }
+        }
+    else
+        {
+            free_tree(left);
+            return NULL;
+        }
+    
+    
+    if (*parser->pos != ')')
+    {
+        free_tree(left);
+        free_tree(right);
+        return NULL;
+    }
+    parser->pos++;
+
+    Node *root = create_node(type, left, right);
+    if (root == NULL)
+    {
+        free_tree(left);
+        free_tree(right);
+    }
+    return root;
+}
+
+static Node* parse_primary(Parser *parser)
+{
+    // numbers
+    if ((*parser->pos >= '0' && *parser->pos <= '9') || *parser->pos == '.') 
+    {
+        char *new_pos;
+        double value = strtod(parser->pos, &new_pos);
+        if (new_pos == parser->pos) return NULL;
+        parser->pos = new_pos;
+        return create_number(value);
+    }
+    // constants
+    else if (strncmp(parser->pos, "c_pi", 4) == 0)
+    {
+        parser->pos += 4;
+        return create_node(C_PI, NULL, NULL);
+    }
+    else if (strncmp(parser->pos, "c_e", 3) == 0)
+    {
+        parser->pos += 3;
+        return create_node(C_E, NULL, NULL);
+    }
+    // variables
+    else if (*parser->pos >= 'a' && *parser->pos <= 'z')
+    {
+        const char *new_pos = parser->pos+1;
+        while (*new_pos >= 'a' && *new_pos <= 'z')
+            new_pos++;
+        size_t len = new_pos - parser->pos;
+        // but what if it is not var, but function?
+        if (*new_pos == '(')
+        {
+            return parse_function(parser, len);
+        }
+        Node *new_node = create_variable(parser->pos,len);
+        parser->pos = new_pos;
+        return new_node;
+    }
+    // parentheses
+    else if (*parser->pos == '(')
+    {
+        ++parser->pos;
+        Node *tree = parse_expression(parser);
+        if (tree == NULL) return NULL;
+        if (*parser->pos != ')')
+        {
+            free_tree(tree);
+            return NULL;
+        }
+        parser->pos++;
+        return tree;
+    }
+    return NULL;
+}
+
+static Node* parse_unary(Parser *parser);
+
+static Node* parse_power(Parser *parser)
+{
+    Node *left = parse_primary(parser);
+    if (left == NULL) return NULL;
+    if (*parser->pos != '^')
+        return left;
+    
+    parser->pos++;
+    Node *right = parse_unary(parser);
+    if (right == NULL) 
+    {
+        free_tree(left);
+        return NULL;
+    }
+    
+    Node *root = create_node(POW, left, right);
+    if (root == NULL) 
+    {
+        free_tree(left);
+        free_tree(right);
+    }
+    return root;
+}
+
+static Node* parse_unary(Parser *parser)
+{
+    char op = *parser->pos;
+    if (op != '~' && op != '#') return parse_power(parser);
+    
+    parser->pos++;
+    Node *left = parse_unary(parser);
+    if (left == NULL) return NULL;
+    NodeType type;
+    if (op == '~') type = NEG;
+    else if(op == '#') type = INV;
+    
+    Node *root = create_node(type, left, NULL);
+    if (root == NULL)
+    {
+        free_tree(left);
+    }
+    return root;
+}
+
+static Node* parse_term(Parser *parser)
+{
+    Node *left = parse_unary(parser);
+    if (left == NULL) return NULL;
+
+    while (*parser->pos == '*' || *parser->pos == '/')
+    {
+        NodeType type = *parser->pos == '*' ? MULT : DIV;
+        parser->pos++;
+        Node *right = parse_unary(parser);
+        if (right == NULL)
+        {
+            free_tree(left);
+            return NULL;
+        }
+        Node *new_left = create_node(type, left, right);
+        if (new_left == NULL)
+        {
+            free_tree(left);
+            free_tree(right);
+            return NULL;
+        }
+        left = new_left;
+    }
+    return left;
+}
+
+static Node* parse_expression(Parser *parser)
+{
+    Node *left = parse_term(parser);
+    if (left == NULL) return NULL;
+
+    while (*parser->pos == '+' || *parser->pos == '-')
+    {
+        NodeType type = *parser->pos == '+' ? ADD : SUB;
+        parser->pos++;
+        Node *right = parse_term(parser);
+        if (right == NULL)
+        {
+            free_tree(left);
+            return NULL;
+        }
+        Node *new_left = create_node(type, left, right);
+        if (new_left == NULL)
+        {
+            free_tree(left);
+            free_tree(right);
+            return NULL;
+        }
+        left = new_left;
+    }
+    return left;
+}
+
+static Node* build_tree(const char *expression)
+{
+    if (expression == NULL) return NULL;
+
+    Parser parser = {.pos = expression, .str = expression};
+    Node *tree = parse_expression(&parser);
+    if (tree == NULL) return NULL;
+    if (*parser.pos != '\0')
+    {
+        free_tree(tree);
+        return NULL;
+    }
+    return reduce_tree(tree);
 }
 
 int main(void)
 {
-    Node* root = create_node(
-    ADD,
-    create_node(
-        MULT,
-        create_number(2.),
-        create_variable("x")
-    ),
-    create_node(
-        SIN,
-        create_variable("y"),
-        NULL
-    )
-    );
-
-    free_tree(root);
-    return 0;
+    print_tree(build_tree("(x+2)*(y-3)"));
 }
