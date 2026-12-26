@@ -947,7 +947,6 @@ int get_sequence(const Node *root, int exponential,
     if (root == NULL || sequence == NULL) return 2;
     if (count == 0) return 8;
 
-    // Taylor coefficients of ln(1-x) and ln(1+x), with an optional minus sign.
     const Node *func = root->type == NEG ? root->left : root;
     if (!exponential && func != NULL && func->type == LN)
     {
@@ -1035,12 +1034,13 @@ int divide_series(const double *a, const double *b,
 }
 
 int generate_sequence(const Node *root, int exponential,
-                      double *sequence, size_t count)
+                      double *sequence, size_t count, double eps)
 {
     if (root == NULL || sequence == NULL) return 2;
     if (count == 0 || count >= SIZE_MAX / sizeof(double)) return 8;
     if (root->type != DIV)
         return get_sequence(root, exponential, sequence, count);
+    if(eps<=0) return 9;
 
     double *a = malloc((count+1) * sizeof(double));
     double *b = malloc((count+1) * sizeof(double));
@@ -1056,7 +1056,7 @@ int generate_sequence(const Node *root, int exponential,
         err = get_sequence(root->right, 0, b, count+1);
     if (err == 0)
     {
-        if (a[0] == 0 && b[0] == 0)
+        if (fabs(a[0])<eps && fabs(b[0])<eps)
             err = divide_series(a+1, b+1, sequence, count);
         else
             err = divide_series(a, b, sequence, count);
@@ -1075,7 +1075,7 @@ int generate_sequence(const Node *root, int exponential,
     return 0;
 }
 
-int zeta_even(size_t k, double *result)
+int zeta_even(size_t k, double *result, double eps)
 {
     if (result == NULL) return 2;
     if (k == 0 ) return 8;
@@ -1089,7 +1089,7 @@ int zeta_even(size_t k, double *result)
         free_expression(expr);
         return 3;
     }
-    int err = generate_sequence(expr->original, 0, sequence, 2*k+1);
+    int err = generate_sequence(expr->original, 0, sequence, 2*k+1, eps);
     if (err == 0)
     {
         double sign = k % 2 ? 1 : -1;
@@ -1104,7 +1104,7 @@ int zeta_even(size_t k, double *result)
 }
 
 
-int zeta_three(double epsilon, double *result)
+int zeta_three(double epsilon, double *result, double eps)
 {
     if (result == NULL) return 2;
     if (!isfinite(epsilon) || epsilon < DBL_EPSILON) return 8;
@@ -1122,7 +1122,7 @@ int zeta_three(double epsilon, double *result)
         return 3;
     }
 
-    int err = generate_sequence(expr->original, 0, harmonic, limit+1);
+    int err = generate_sequence(expr->original, 0, harmonic, limit+1, eps);
     free_expression(expr);
     if (err == 0)
     {
@@ -1158,7 +1158,7 @@ int main(void)
     {
         printf("%d. %s\n", i+21, functions[i]);
         Expression *expr = build_tree(functions[i]);
-        if (expr == NULL || generate_sequence(expr->original, exponential[i], sequence, 7) != 0)
+        if (expr == NULL || generate_sequence(expr->original, exponential[i], sequence, 7,0.001) != 0)
             printf("Error");
         else
             for (int j = 0; j < 7; j++)
@@ -1182,30 +1182,35 @@ int main(void)
     printf("32. d/dx (%s)\n", function);
     print_tree(dx);
     free_tree(dx);
+    free_expression(expr);
+
 
     // 33
+    const char *function2 = "x^2*y+y/y";
+    Expression *expr2 = build_tree(function2);
+    if (expr2 == NULL) return 1;
     Trie *values = create_trie();
     double result;
     int err = trie_insert(values, "x", 2);
     if (err == 0) err = trie_insert(values, "y", 3);
-    if (err == 0) err = evaluate(expr->original, values, &result);
+    if (err == 0) err = evaluate(expr2->original, values, &result);
 
-    printf("\n33. %s (x = 2, y = 3) = ", function);
+    printf("\n33. %s (x = 2, y = 3) = ", function2);
     if (err == 0) printf("%g\n", result);
     else printf("Error %d\n", err);
 
     free_trie(values);
-    free_expression(expr);
+    free_expression(expr2);
     
     // 34
     double z_result = 0;
     int k = 1;
-    zeta_even(k, &z_result);
+    zeta_even(k, &z_result, 0.001);
     printf("\n34. k = %d, result = %g\n", k, z_result);
 
     // 35
     double epsilon = 1e-6;
-    err = zeta_three(epsilon, &z_result);
+    err = zeta_three(epsilon, &z_result, 0.001);
     if (err == 0) printf("\n35. zeta(3) = %.15g (epsilon = %g)\n", z_result, epsilon);
     else printf("\n35. Error %d\n", err);
 
